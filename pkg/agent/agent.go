@@ -79,6 +79,7 @@ type Config struct {
 	ForceRekey          bool
 	AccessSecret        string
 	AllowPublic         bool // Fail-Closed: required if AccessSecret == ""
+	OwnerTailnetOnly    bool // Optional: allow owner (password) auth only from Tailscale source IPs
 	Identity            *Identity
 	StateFile           string // Optional explicit capability revocation persistence path
 	HTTPProxy           *proxy.HTTPProxy

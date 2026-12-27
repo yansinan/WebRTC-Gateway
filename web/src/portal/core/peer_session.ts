@@ -407,6 +407,7 @@ export class PeerSession {
   requestCapabilityOp(payload: {
     action: 'mint' | 'list' | 'revoke';
     ttlSec?: number;
+    noExpiry?: boolean;
     pathPrefix?: string;
     readonly?: boolean;
     maxConns?: number;

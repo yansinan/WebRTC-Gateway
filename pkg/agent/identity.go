@@ -189,6 +189,7 @@ func VerifyAnswerTranscript(pkB64, nodeID, visitorNonce string, offer, answer *s
 }
 
 // CapabilityPayload defines a revocable, path-scoped, optionally read-only share token.
+// Exp == 0 means the capability never expires (个人偏好：永久访客链接).
 type CapabilityPayload struct {
 	V          int    `json:"v"`
 	JTI        string `json:"jti"`
@@ -298,8 +299,8 @@ func (id *Identity) MintCapability(p CapabilityPayload) (string, error) {
 	if p.V == 0 {
 		p.V = CapabilityVersion
 	}
-	if p.JTI == "" || p.Node == "" || p.Exp <= 0 {
-		return "", errors.New("capability requires jti, node, and exp")
+	if p.JTI == "" || p.Node == "" || p.Exp < 0 {
+		return "", errors.New("capability requires jti, node, and non-negative exp")
 	}
 	if len(p.JTI) > maxCapabilityJTILen {
 		return "", errors.New("capability jti exceeds maximum length")
@@ -358,6 +359,9 @@ func (id *Identity) VerifyCapability(token, expectedNode string, now time.Time) 
 	if p.V != CapabilityVersion || p.JTI == "" || p.Node != expectedNode {
 		return nil, errors.New("capability version or node mismatch")
 	}
+	if p.Exp < 0 {
+		return nil, errors.New("capability expiry is invalid")
+	}
 	if p.PathPrefix != "" {
 		normPrefix, perr := NormalizeAndValidateCapPathPrefix(p.PathPrefix)
 		// Accept already-signed legacy tokens carrying a single trailing slash (e.g. "/docs/")
@@ -371,7 +375,7 @@ func (id *Identity) VerifyCapability(token, expectedNode string, now time.Time) 
 		}
 		p.PathPrefix = normPrefix
 	}
-	if now.Unix() >= p.Exp {
+	if p.Exp > 0 && now.Unix() >= p.Exp {
 		return nil, errors.New("capability token expired")
 	}
 	return &p, nil

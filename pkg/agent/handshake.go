@@ -450,11 +450,14 @@ func (a *Agent) onControlChannelOpen(sess *VisitorSession, pc *webrtc.PeerConnec
 	sess.agentNonce = agentNonce
 	sess.spakeSess = spakeSess
 	sess.challengeReady = true
+	clientIP := sess.clientIP
 	sess.mu.Unlock()
 
 	authMethods := []string{"cap"}
 	if a.spakeVerifier != nil {
-		authMethods = []string{"spake2p", "cap"}
+		if !a.cfg.OwnerTailnetOnly || isTailscalePeerIP(clientIP) {
+			authMethods = []string{"spake2p", "cap"}
+		}
 	} else if a.cfg.AllowPublic {
 		authMethods = []string{"public", "cap"}
 	}

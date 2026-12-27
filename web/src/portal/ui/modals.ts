@@ -402,6 +402,7 @@ export class PortalModals {
     ops: {
       mint: (opts: {
         ttlSec: number;
+        noExpiry: boolean;
         pathPrefix: string;
         readonly: boolean;
         maxConns: number;
@@ -428,10 +429,14 @@ export class PortalModals {
       ['3600', 'share.ttl1h'],
       ['86400', 'share.ttl24h'],
       ['604800', 'share.ttl7d'],
+      ['2592000', 'share.ttl30d'],
+      ['7776000', 'share.ttl90d'],
+      ['31536000', 'share.ttl365d'],
+      ['0', 'share.ttlNever'],
     ]) {
       const opt = createEl('option', undefined, t(key));
       opt.value = sec;
-      if (sec === '3600') opt.selected = true;
+      if (sec === '0') opt.selected = true;
       ttlSelect.appendChild(opt);
     }
     ttlLabel.appendChild(ttlSelect);
@@ -448,16 +453,17 @@ export class PortalModals {
     const maxLabel = createEl('label', 'p2p-label', t('share.maxConns'));
     const maxInput = createEl('input', 'p2p-input');
     maxInput.type = 'number';
-    maxInput.min = '1';
+    maxInput.min = '0';
     maxInput.max = '64';
-    maxInput.value = '4';
+    maxInput.value = '50';
+    maxInput.placeholder = t('share.maxConnsPlaceholder');
     maxLabel.appendChild(maxInput);
     form.appendChild(maxLabel);
 
     const roWrap = createEl('label', 'p2p-checkbox-row');
     const roCheck = createEl('input');
     roCheck.type = 'checkbox';
-    roCheck.checked = true;
+    roCheck.checked = false;
     roWrap.append(roCheck, createEl('span', undefined, t('share.readonly')));
     form.appendChild(roWrap);
 
@@ -503,12 +509,14 @@ export class PortalModals {
       for (const r of records) {
         const row = createEl('div', 'p2p-cap-row');
         const info = createEl('div', 'p2p-cap-info');
-        const expStr = new Date(r.payload.exp * 1000).toLocaleString();
+        const expiresFlag = r.payload.exp === 0
+          ? t('share.expiresNever')
+          : t('share.expiresAt', { time: new Date(r.payload.exp * 1000).toLocaleString() });
         const flags = [
           r.payload.path_prefix || '/',
           r.payload.readonly ? t('share.permReadonly') : t('share.permReadWrite'),
           t('share.activeConns', { cur: r.active_conns, max: r.payload.max_conns || '∞' }),
-          t('share.expiresAt', { time: expStr }),
+          expiresFlag,
         ].join(' · ');
         info.appendChild(createEl('div', 'p2p-cap-id', r.payload.jti.slice(0, 12)));
         info.appendChild(createEl('div', 'p2p-muted', flags));
@@ -558,11 +566,16 @@ export class PortalModals {
       try {
         const rawPrefix = pathInput.value.trim();
         const pathPrefix = rawPrefix ? (rawPrefix.startsWith('/') ? rawPrefix : `/${rawPrefix}`) : '/';
+        const ttlRaw = ttlSelect.value;
+        const noExpiry = ttlRaw === '0';
+        const maxRaw = maxInput.value.trim();
+        const maxParsed = Number(maxRaw);
         const res = await ops.mint({
-          ttlSec: Number(ttlSelect.value) || 3600,
+          ttlSec: noExpiry ? 0 : Number(ttlRaw),
+          noExpiry,
           pathPrefix,
           readonly: roCheck.checked,
-          maxConns: Math.max(1, Number(maxInput.value) || 4),
+          maxConns: maxRaw !== '' && Number.isFinite(maxParsed) && maxParsed > 0 ? Math.floor(maxParsed) : 0,
         });
         if (!res.ok || !res.token || !res.pkHash) {
           throw new Error(res.error || 'Failed to mint share capability');

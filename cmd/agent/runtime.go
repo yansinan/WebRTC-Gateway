@@ -346,6 +346,7 @@ func runAgentWithIO(args []string, stdin io.Reader, logOut io.Writer) error {
 		ForceRekey:          cfg.forceRekey,
 		AccessSecret:        resolvedAccessSecret,
 		AllowPublic:         cfg.allowPublic,
+		OwnerTailnetOnly:    cfg.ownerTailnetOnly,
 		Identity:            identity,
 		StateFile:           effectiveStateFile,
 		HTTPProxy:           httpProxy,

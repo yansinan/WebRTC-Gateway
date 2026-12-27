@@ -33,6 +33,7 @@ type capReqEnvelope struct {
 	ReqID      string `json:"req_id"`
 	Action     string `json:"action"` // "mint", "list", "revoke"
 	TTLSec     int64  `json:"ttl_sec,omitempty"`
+	NoExpiry   bool   `json:"no_expiry,omitempty"`
 	PathPrefix string `json:"path_prefix,omitempty"`
 	Readonly   bool   `json:"readonly,omitempty"`
 	MaxConns   int    `json:"max_conns,omitempty"`
@@ -236,6 +237,11 @@ func (a *Agent) handleDTLSAuthResponse(sess *VisitorSession, raw []byte) {
 			out.cookiePrefix = "public"
 
 		case "spake2p":
+			if a.cfg.OwnerTailnetOnly && !isTailscalePeerIP(clientIP) {
+				a.authLimiter.RecordFailure(clientIP, now)
+				a.metrics.AuthFailureTotal.Add(1)
+				return authOutcome{rejectCode: "AUTH_FORBIDDEN", rejectMsg: "owner login is only allowed from the Tailscale network"}
+			}
 			if a.spakeVerifier == nil || spakeSess == nil {
 				a.authLimiter.RecordFailure(clientIP, now)
 				a.metrics.AuthFailureTotal.Add(1)
@@ -465,25 +471,31 @@ func (a *Agent) handleCapabilityRPC(sess *VisitorSession, raw []byte) {
 			a.sendCapResp(sess, m, req.ReqID, false, "max_conns cannot be negative", nil)
 			return
 		}
-		ttlSec := req.TTLSec
-		if ttlSec <= 0 {
-			ttlSec = 2 * 3600
-		}
-		if ttlSec > maxCapTTLSec {
-			ttlSec = maxCapTTLSec
+		var expUnix int64
+		if req.NoExpiry {
+			// 永不过期访客链接：Exp==0（验证与清理均把 0 视作永不过期）。
+			expUnix = 0
+		} else {
+			ttlSec := req.TTLSec
+			if ttlSec <= 0 {
+				ttlSec = 2 * 3600
+			}
+			if ttlSec > maxCapTTLSec {
+				ttlSec = maxCapTTLSec
+			}
+			expUnix = now.Add(time.Duration(ttlSec) * time.Second).Unix()
 		}
 		normPathPrefix, perr := NormalizeAndValidateCapPathPrefix(req.PathPrefix)
 		if perr != nil {
 			a.sendCapResp(sess, m, req.ReqID, false, perr.Error(), nil)
 			return
 		}
-		ttl := time.Duration(ttlSec) * time.Second
 		jti := "cap-" + randomTokenB64(12)
 		payload := CapabilityPayload{
 			V:          CapabilityVersion,
 			JTI:        jti,
 			Node:       a.cfg.NodeID,
-			Exp:        now.Add(ttl).Unix(),
+			Exp:        expUnix,
 			PathPrefix: normPathPrefix,
 			Readonly:   req.Readonly,
 			MaxConns:   req.MaxConns,

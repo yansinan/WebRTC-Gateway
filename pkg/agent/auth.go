@@ -244,7 +244,7 @@ func (s *CapabilityStore) mergeStateLocked(st *persistedCapState, nowUnix int64)
 			continue
 		}
 		_, isRev := s.revoked[jti]
-		if nowUnix >= p.Exp && !isRev {
+		if p.Exp > 0 && nowUnix >= p.Exp && !isRev {
 			continue
 		}
 		if existing, ok := s.records[jti]; ok {
@@ -356,7 +356,7 @@ func (s *CapabilityStore) pruneExpiredLocked(nowUnix int64) bool {
 		}
 	}
 	for jti, r := range s.records {
-		if nowUnix >= r.Payload.Exp {
+		if r.Payload.Exp > 0 && nowUnix >= r.Payload.Exp {
 			delete(s.records, jti)
 			if s.active[jti] == 0 {
 				delete(s.active, jti)
@@ -640,7 +640,7 @@ func (s *CapabilityStore) ListPage(now time.Time, offset, limit int) (items []Ca
 	all := make([]CapabilityRecord, 0, len(s.records))
 	nowUnix := now.Unix()
 	for jti, r := range s.records {
-		if nowUnix >= r.Payload.Exp && !r.Revoked {
+		if r.Payload.Exp > 0 && nowUnix >= r.Payload.Exp && !r.Revoked {
 			continue
 		}
 		cp := *r
@@ -650,6 +650,11 @@ func (s *CapabilityStore) ListPage(now time.Time, offset, limit int) (items []Ca
 	s.mu.Unlock()
 
 	sort.Slice(all, func(i, j int) bool {
+		// 永不过期（Exp==0）的访客链接排在最前，其次按到期时间倒序。
+		ei, ej := all[i].Payload.Exp, all[j].Payload.Exp
+		if (ei == 0) != (ej == 0) {
+			return ei == 0
+		}
 		if all[i].Payload.Exp != all[j].Payload.Exp {
 			return all[i].Payload.Exp > all[j].Payload.Exp
 		}

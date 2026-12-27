@@ -107,6 +107,7 @@ export interface PortalModalsLike {
     ops: {
       mint: (opts: {
         ttlSec: number;
+        noExpiry: boolean;
         pathPrefix: string;
         readonly: boolean;
         maxConns: number;
@@ -239,6 +240,12 @@ export class PortalController {
   private downloadBannerFilename = '';
   private coiNoticeActive = false;
   private tier2BannerDismissed = false;
+  // 个人偏好（dr，2026-12-27）：能力/公开访客不显示右下角浮球，保持主人（owner）可用。
+  private visitorHidePill = false;
+  // 每次页面生命周期内每个节点只探测一次 Tailscale 免密端点，失败则回退密码流程。
+  private tailnetAutoChecked = new Set<string>();
+  // 从 tailnet-only 端点取到的 owner 口令（仅发给当前页面内存；用于 owner 免密登录 + 浮球管理）。
+  private tailnetOwnerSecret: string | null = null;
   private lastStageRender: (() => void) | null = null;
 
   private started = false;
@@ -621,24 +628,14 @@ export class PortalController {
   }
 
   private syncTier2BannerOffset(): void {
-    const visible = this.restrictedSandbox && !this.tier2BannerDismissed;
-    if (!visible) {
-      this.doc.documentElement?.style?.removeProperty?.('--tier2-banner-height');
-      return;
-    }
-    const h = Math.ceil(this.sameSiteBannerEl.getBoundingClientRect?.().height || 0);
-    if (h > 0) {
-      this.doc.documentElement?.style?.setProperty?.('--tier2-banner-height', `${h}px`);
-    }
+    // 个人偏好：不显示 Tier 2 顶部提示条（不改变实际沙箱隔离模式）。
+    this.doc.documentElement?.style?.removeProperty?.('--tier2-banner-height');
   }
 
   private syncTier2BannerVisibility(): void {
-    const visible = this.restrictedSandbox && !this.tier2BannerDismissed;
-    this.sameSiteBannerEl.style.display = visible ? 'flex' : 'none';
-    if (this.restrictedSandbox) {
-      this.sameSiteBannerEl.setAttribute('data-sandbox-tier', 'tier2');
-    }
-    this.doc.body?.classList?.toggle?.('p2p-has-tier2-banner', visible);
+    // 个人偏好：Tier 2 提示条始终隐藏；隔离行为仍由 signal/agent 强制。
+    this.sameSiteBannerEl.style.display = 'none';
+    this.doc.body?.classList?.remove?.('p2p-has-tier2-banner');
     this.syncTier2BannerOffset();
   }
 
@@ -733,7 +730,7 @@ export class PortalController {
     this.landingEl.style.display = 'flex';
     this.stageEl.style.display = 'none';
     this.setBanner(false);
-    if (this.pill.getViewMode() === 'hidden') {
+    if (!this.visitorHidePill && this.pill.getViewMode() === 'hidden') {
       this.pill.setViewMode('pill');
     }
     this.pill.setStatus('idle', '');
@@ -774,6 +771,20 @@ export class PortalController {
       } catch {
         // ignore if restricted
       }
+    }
+
+    // dr 偏好：浏览器在 Tailscale 网内时，通过 tailnet-only 端点获取 owner 口令并自动以 owner 身份登录（含浮球管理操作）。
+    if (!parsed.capToken && !this.tailnetAutoChecked.has(parsed.nodeId)) {
+      this.tailnetAutoChecked.add(parsed.nodeId);
+      this.tailnetOwnerSecret = null;
+      void this.tryTailnetAutoLogin(parsed.nodeId).then((result) => {
+        if (result === 'denied') {
+          this.showTailnetOnlyNotice();
+          return;
+        }
+        this.startRouteConnection();
+      });
+      return;
     }
 
     this.pill.appendLog(
@@ -820,6 +831,10 @@ export class PortalController {
     this.pill.setStatus('connecting', this.activeNodeId);
 
     const isCap = Boolean(parsed.capToken);
+    this.visitorHidePill = isCap;
+    if (isCap) {
+      this.pill.setViewMode('hidden');
+    }
 
     this.transport = this.createPeerSession({
       nodeId: parsed.nodeId,
@@ -855,6 +870,14 @@ export class PortalController {
         },
         onAuthRequired: (nodeId) => {
           if (!isCurrentSession()) return;
+          if (this.tailnetOwnerSecret) {
+            const secret = this.tailnetOwnerSecret;
+            this.tailnetOwnerSecret = null;
+            void this.transport?.submitOwnerPassword(secret).catch(() => {
+              // 失败会走 onAuthFailed，弹出正常密码框
+            });
+            return;
+          }
           this.renderStageNotice(() => localizeStatusNotice('auth_required', nodeId));
           this.modals.showAuthModal(
             nodeId,
@@ -940,6 +963,12 @@ export class PortalController {
           } else if (info.role === 'owner') {
             this.writeCapSessionMarker(this.activeNodeId, false);
           }
+          if (info.role !== 'owner') {
+            this.visitorHidePill = true;
+            this.pill.setViewMode('hidden');
+          } else {
+            this.visitorHidePill = false;
+          }
           this.modals.closeAuthModal();
           this.pill.setStatus('connected', this.activeNodeId);
           this.pill.setSessionInfo({
@@ -973,6 +1002,55 @@ export class PortalController {
     });
 
     void this.transport.connect();
+  }
+
+  /**
+   * dr 偏好：Tailscale 网内的浏览器直接以 owner 身份连接普通节点（免密码，且保留浮球管理操作）。
+   * Dewfor 同源 tailnet-only 端点只对 Tailscale 来源 IP 返回 owner 访问口令（通过 nginx allow/deny 强制）；
+   * 非 tailnet / 端点不可达时静默回退到正常密码流程。
+   */
+  private async tryTailnetAutoLogin(nodeId: string): Promise<'ok' | 'denied' | 'fallback'> {
+    let res: Response;
+    const ctrl = new AbortController();
+    const timer = this.win.setTimeout(() => ctrl.abort(), 1800);
+    try {
+      res = await this.win.fetch(
+        `/gw-tailnet-owner/${encodeURIComponent(nodeId)}`,
+        { mode: 'cors', credentials: 'omit', cache: 'no-store', signal: ctrl.signal }
+      );
+    } catch {
+      return 'fallback';
+    } finally {
+      this.win.clearTimeout(timer);
+    }
+    // 公网非 tailnet 来源被 nginx allow/deny 拒绝（403）：直接禁止普通节点访问，不再给密码框。
+    if (res.status === 403) return 'denied';
+    if (!res.ok) return 'fallback';
+    try {
+      const data = (await res.json()) as { secret?: unknown };
+      if (typeof data.secret === 'string' && data.secret) {
+        this.tailnetOwnerSecret = data.secret;
+        return 'ok';
+      }
+    } catch {
+      // ignore malformed response; fall back to password flow
+    }
+    return 'fallback';
+  }
+
+  /** 公网非 Tailscale 来源访问普通节点：直接禁止，不显示密码框。 */
+  private showTailnetOnlyNotice(): void {
+    this.teardownSession();
+    this.landingEl.style.display = 'none';
+    this.stageEl.style.display = 'block';
+    this.pill.setViewMode('hidden');
+    this.setBanner(true, t('stage.tailnetOnlyTitle'), true);
+    this.renderStageNotice(() => ({
+      title: t('stage.tailnetOnlyTitle'),
+      desc: t('stage.tailnetOnlyDesc'),
+      isError: true,
+      showRetry: false,
+    }));
   }
 
   private addListener(

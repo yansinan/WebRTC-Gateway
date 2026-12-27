@@ -504,6 +504,7 @@ export class AuthClient {
   requestCapabilityOp(payload: {
     action: 'mint' | 'list' | 'revoke';
     ttlSec?: number;
+    noExpiry?: boolean;
     pathPrefix?: string;
     readonly?: boolean;
     maxConns?: number;
@@ -520,6 +521,7 @@ export class AuthClient {
       req_id: reqId,
       action: payload.action,
       ttl_sec: payload.ttlSec,
+      no_expiry: payload.noExpiry,
       path_prefix: payload.pathPrefix,
       readonly: payload.readonly,
       max_conns: payload.maxConns,

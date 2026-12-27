@@ -94,11 +94,15 @@ func runMintLink(cfg *agentConfig, normNodeID string, identity *agent.Identity, 
 		return fmt.Errorf("CSPRNG failure generating capability JTI: %w", err)
 	}
 	jti := "cap-" + base64.RawURLEncoding.EncodeToString(jtiBuf[:])
+	var expUnix int64
+	if mintDur > 0 {
+		expUnix = time.Now().Add(mintDur).Unix()
+	}
 	payload := agent.CapabilityPayload{
 		V:          agent.CapabilityVersion,
 		JTI:        jti,
 		Node:       normNodeID,
-		Exp:        time.Now().Add(mintDur).Unix(),
+		Exp:        expUnix,
 		PathPrefix: normMintPath,
 		Readonly:   cfg.mintRO,
 		MaxConns:   cfg.mintMax,

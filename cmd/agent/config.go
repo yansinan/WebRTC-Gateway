@@ -30,6 +30,7 @@ type agentFileConfig struct {
 	ForceRekey          bool   `yaml:"force_rekey"`
 	AccessSecret        string `yaml:"access_secret"`
 	AllowPublic         bool   `yaml:"allow_public"`
+	OwnerTailnetOnly    *bool  `yaml:"owner_tailnet_only"`
 	IdentityKey         string `yaml:"identity_key"`
 	StateFile           string `yaml:"state_file"`
 	EphemeralIdentity   bool   `yaml:"ephemeral_identity"`
@@ -77,6 +78,7 @@ type agentConfig struct {
 	forceRekey          bool
 	accessSecretRaw     string
 	allowPublic         bool
+	ownerTailnetOnly    bool
 	identityKey         string
 	stateFile           string
 	ephemeralID         bool
@@ -155,6 +157,7 @@ func parseAgentConfig(args []string) (*agentConfig, error) {
 	forceRekey := fs.Bool("force-rekey", false, "Force update bound Ed25519 key on signaling server (requires SIGNAL_SECRET)")
 	accessSecret := fs.String("access-secret", "", "Visitor access password (prefer ACCESS_SECRET_FILE or ACCESS_SECRET)")
 	allowPublic := fs.Bool("allow-public", false, "Explicitly permit visitor connections without ACCESS_SECRET")
+	ownerTailnetOnly := fs.Bool("owner-tailnet-only", true, "Allow owner (password) authentication only from Tailscale source IPs (default true; pass =false or set owner_tailnet_only: false to allow public owner login)")
 	identityKey := fs.String("identity-key", "", "Path to persistent Ed25519 private key PEM")
 	stateFile := fs.String("state-file", "", "Optional path for persistent capability revocation state JSON")
 	ephemeralID := fs.Bool("ephemeral-identity", false, "Use ephemeral in-memory Ed25519 identity (breaks pinned links across restarts)")
@@ -182,7 +185,7 @@ func parseAgentConfig(args []string) (*agentConfig, error) {
 	logLevelRaw := fs.String("log-level", "", "Log level: debug, info, warn, or error (default info)")
 	logFormatRaw := fs.String("log-format", "", "Log format: text or json (default text)")
 
-	mintLink := fs.String("mint-link", "", "Mint a scoped Ed25519 capability share link with duration (e.g. 2h, 7d) and exit")
+	mintLink := fs.String("mint-link", "", "Mint a scoped Ed25519 capability share link with duration (e.g. 2h, 7d, never) and exit")
 	mintPath := fs.String("mint-path", "", "Optional path prefix scope for -mint-link (e.g. /public)")
 	mintReadonly := fs.Bool("mint-readonly", false, "Restrict -mint-link to GET/HEAD/OPTIONS only (blocks WS)")
 	mintMaxConns := fs.Int("mint-max-conns", 0, "Optional max concurrent connections for -mint-link")
@@ -293,6 +296,9 @@ func parseAgentConfig(args []string) (*agentConfig, error) {
 	if err := resolveBool("allow-public", "ALLOW_PUBLIC", nil, fileCfg.AllowPublic, false, allowPublic); err != nil {
 		return nil, err
 	}
+	if _, err := resolveBoolWithSet("owner-tailnet-only", "OWNER_TAILNET_ONLY", fileCfg.OwnerTailnetOnly, false, true, ownerTailnetOnly); err != nil {
+		return nil, err
+	}
 	resolveStr("identity-key", "IDENTITY_KEY", fileCfg.IdentityKey, "", identityKey)
 	resolveStr("state-file", "STATE_FILE", fileCfg.StateFile, "", stateFile)
 	if err := resolveBool("ephemeral-identity", "EPHEMERAL_IDENTITY", nil, fileCfg.EphemeralIdentity, false, ephemeralID); err != nil {
@@ -368,6 +374,7 @@ func parseAgentConfig(args []string) (*agentConfig, error) {
 		forceRekey:          *forceRekey,
 		accessSecretRaw:     *accessSecret,
 		allowPublic:         *allowPublic,
+		ownerTailnetOnly:    *ownerTailnetOnly,
 		identityKey:         *identityKey,
 		stateFile:           *stateFile,
 		ephemeralID:         *ephemeralID,
@@ -414,7 +421,7 @@ func agentFlagGroups() []config.FlagGroup {
 		},
 		{
 			Title: "Security & ICE",
-			Flags: []string{"access-secret", "allow-public", "identity-key", "state-file", "ephemeral-identity", "ice-mdns", "stun-servers", "turn-url", "turn-user", "turn-pass", "max-streams"},
+			Flags: []string{"access-secret", "allow-public", "owner-tailnet-only", "identity-key", "state-file", "ephemeral-identity", "ice-mdns", "stun-servers", "turn-url", "turn-user", "turn-pass", "max-streams"},
 		},
 		{
 			Title: "Diagnostics & Config",
@@ -431,6 +438,10 @@ func parseFlexDuration(s string) (time.Duration, error) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	const maxDays = 365
 	const maxDur = maxDays * 24 * time.Hour
+	if s == "never" || s == "forever" {
+		// 0 作为哨兵：仅 -mint-link 将其解释为永不过期（Exp=0）。
+		return 0, nil
+	}
 	if strings.HasSuffix(s, "d") {
 		days, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
 		if err != nil || days <= 0 || days > maxDays {
