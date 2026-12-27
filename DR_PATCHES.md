@@ -18,12 +18,17 @@ This repository is a fork of `BeingNoAbility/WebRTC-Gateway`; `origin` is the pe
 
 ## Keeping up with upstream
 
+This GitHub fork keeps the original repository as its fork parent. In a fresh clone the `upstream` remote may not exist yet; add it once:
+
 ```bash
+git remote add upstream https://github.com/BeingNoAbility/WebRTC-Gateway.git
 git fetch upstream
 git merge upstream/main          # or: git rebase upstream/main
 # resolve conflicts (most likely in the files listed above), run tests/build, then:
 git push origin main
 ```
+
+If you work from the `webrtc-gateway.agent` task repo's `upstream/` submodule, add the same `upstream` remote inside the submodule (the code fork is the submodule's `origin`) before fetching/merging.
 
 After updating the code fork, bump the submodule pointer in the `webrtc-gateway.agent` repository:
 
